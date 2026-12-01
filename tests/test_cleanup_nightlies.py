@@ -18,7 +18,7 @@ def bridge():
 
 
 def release(tag, **changes):
-    return {'tag_name': tag, 'draft': False, 'prerelease': True, 'target_commitish': 'wrynose', **changes}
+    return {'tag_name': tag, 'draft': False, 'prerelease': True, 'target_commitish': 'a' * 40, **changes}
 
 
 class CleanupTests(unittest.TestCase):
@@ -35,25 +35,29 @@ class CleanupTests(unittest.TestCase):
     def test_invalid_or_missing_pin_never_produces_deletions(self):
         for bad in ('', 'testing-20261115T100000', '../nightly', 'nightly-20261115'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                cleanup.plan([release('nightly-old')], bridge(), bad, keep_latest=0)
+                cleanup.plan([release('nightly-20261001T100000')], bridge(), bad, keep_latest=0)
         for change in ({'draft': True}, {'prerelease': False}, {'tag_name': 'nightly-other'}, {'assets': []}):
             broken = copy.deepcopy(bridge()); broken.update(change)
             with self.subTest(change=change), self.assertRaises(ValueError):
-                cleanup.plan([release('nightly-old')], broken, PIN, keep_latest=0)
+                cleanup.plan([release('nightly-20261001T100000')], broken, PIN, keep_latest=0)
         broken = bridge(); broken['assets'][0]['digest'] = None
         with self.assertRaises(ValueError):
             cleanup.plan([], broken, PIN)
 
-    def test_never_deletes_stable_testing_draft_or_other_branch(self):
+    def test_never_deletes_stable_testing_draft_or_custom(self):
         releases = [release('v1.4.3', prerelease=False), release('testing-20261115T100000'),
-                    release('nightly-draft', draft=True), release('nightly-other', target_commitish='other'),
-                    release('nightly-old')]
-        self.assertEqual(cleanup.plan(releases, bridge(), PIN, keep_latest=0), ['nightly-old'])
+                    release('nightly-20261002T100000', draft=True),
+                    release('nightly-20261003T100000', prerelease=False),
+                    release('custom-nightly-20261004T100000-feature-x'), release('nightly-old'),
+                    release('nightly-20261001T100000', target_commitish='wrynose'),
+                    release('nightly-20261005T100000')]
+        self.assertEqual(cleanup.plan(releases, bridge(), PIN, keep_latest=0),
+                         ['nightly-20261001T100000', 'nightly-20261005T100000'])
 
-    def test_rejects_unsafe_or_duplicate_candidate_tags(self):
-        for releases in ([release('-nightly')], [release('nightly-same'), release('nightly-same')]):
-            with self.subTest(releases=releases), self.assertRaises(ValueError):
-                cleanup.plan(releases, bridge(), PIN, keep_latest=0)
+    def test_rejects_duplicate_candidate_tags(self):
+        releases = [release('nightly-20261001T100000'), release('nightly-20261001T100000')]
+        with self.assertRaises(ValueError):
+            cleanup.plan(releases, bridge(), PIN, keep_latest=0)
 
 
 if __name__ == '__main__':

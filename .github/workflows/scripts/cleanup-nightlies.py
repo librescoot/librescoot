@@ -7,12 +7,12 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-BRIDGE_TAG = re.compile(r"^nightly-\d{8}T\d{6}$")
-SAFE_TAG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Release targets are commit SHAs, so the tag is what marks a scheduled Nightly.
+NIGHTLY_TAG = re.compile(r"^nightly-\d{8}T\d{6}$")
 
 
 def plan(releases, bridge, bridge_tag, keep_latest=30):
-    if not BRIDGE_TAG.fullmatch(bridge_tag or ""):
+    if not NIGHTLY_TAG.fullmatch(bridge_tag or ""):
         raise ValueError("OTA_NIGHTLY_BRIDGE_TAG must name the qualified Nightly bridge")
     if (not isinstance(bridge, dict) or bridge.get("tag_name") != bridge_tag or
             bridge.get("draft") is not False or bridge.get("prerelease") is not True):
@@ -36,9 +36,9 @@ def plan(releases, bridge, bridge_tag, keep_latest=30):
             raise ValueError("invalid release entry")
         tag = release.get("tag_name")
         if (release.get("draft") is False and release.get("prerelease") is True and
-                release.get("target_commitish") == "wrynose" and isinstance(tag, str) and "nightly" in tag):
-            if not SAFE_TAG.fullmatch(tag) or tag in seen:
-                raise ValueError("unsafe or duplicate Nightly tag")
+                isinstance(tag, str) and NIGHTLY_TAG.fullmatch(tag)):
+            if tag in seen:
+                raise ValueError("duplicate Nightly tag")
             seen.add(tag)
             candidates.append(tag)
     return [tag for tag in candidates[keep_latest:] if tag != bridge_tag]
@@ -48,16 +48,30 @@ def gh(*args):
     return subprocess.run(["gh", *args], check=True, text=True, capture_output=True).stdout
 
 
+def fetch_releases(repo):
+    releases = []
+    page = 1
+    while True:
+        batch = json.loads(gh("api", f"repos/{repo}/releases?per_page=100&page={page}"))
+        releases.extend(batch)
+        if len(batch) < 100:
+            return releases
+        page += 1
+
+
 def main():
+    dry_run = sys.argv[1:] == ["--dry-run"]
     repo = os.environ["GITHUB_REPOSITORY"]
     bridge_tag = os.environ.get("OTA_NIGHTLY_BRIDGE_TAG", "")
-    if not BRIDGE_TAG.fullmatch(bridge_tag):
+    if not NIGHTLY_TAG.fullmatch(bridge_tag):
         raise ValueError("OTA_NIGHTLY_BRIDGE_TAG must name the qualified Nightly bridge")
     bridge = json.loads(gh("api", f"repos/{repo}/releases/tags/{quote(bridge_tag, safe='')}"))
-    releases = json.loads(gh("api", f"repos/{repo}/releases?per_page=100"))
-    deletions = plan(releases, bridge, bridge_tag)
+    deletions = plan(fetch_releases(repo), bridge, bridge_tag)
     print(f"Keeping {bridge_tag}; deleting {len(deletions)} old Nightly releases", flush=True)
     for tag in deletions:
+        if dry_run:
+            print(f"would delete {tag}")
+            continue
         subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag"], check=True)
 
 
