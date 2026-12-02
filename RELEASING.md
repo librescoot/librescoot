@@ -78,6 +78,39 @@ HDiffPatch decoder chooses the smaller supported delta per chain step; an old
 client continues to select the ordinary asset. Stable releases and custom
 nightlies do not emit `.hdelta` assets.
 
+## Zstd payloads and capability anchors
+
+With the repository variable `OTA_ZSTD_PAYLOADS` set to `true`, the release job
+recompresses the full MDB and DBC images to zstd and publishes a
+`.ota-zstd.json` marker. Before that, `verify-ota-feed-bridges.py` checks the live
+downloads feeds: all three legacy feeds must be pinned to their bridges, or the
+job fails. It then looks up the build's channel (from the tag: `v*`, `testing-*`,
+`nightly-*`) in the `capability_anchors` object of
+`https://downloads.librescoot.org/releases/v2/bridge.json`. Without an anchor for
+that channel, the build keeps its gzip payloads and the job log says why. Custom
+nightlies belong to no feed channel and always stay gzip.
+
+update-service offers a zstd image only if the running image ships
+`/usr/share/librescoot/ota-supported-capabilities` with `payload.zstd`. No image
+built before meta-librescoot `ced2e67` ("feat(update-service): declare zstd
+payload support") has it, so a channel's clients can only reach zstd releases
+through a gzip release of that channel that carries the declaration: the
+capability anchor.
+
+Stable and Testing need an anchor before they can go zstd:
+
+1. Publish a release of that channel built from meta-librescoot `wrynose` at or
+   after `ced2e67`. While the channel has no anchor, the build is gzip.
+2. Confirm on hardware that both boards install it and that the declaration is
+   present in the running image.
+3. Pin it as `OTA_STABLE_CAPABILITY_TAG` or `OTA_TESTING_CAPABILITY_TAG` in the
+   `downloads.librescoot.org` repository and redeploy the site. Check that
+   `bridge.json` lists it under `capability_anchors`.
+
+The next release of that channel is then built with zstd payloads. Never publish
+a zstd release of a channel before its anchor is pinned; the downloads site
+refuses to deploy a v2 feed with zstd releases and no anchor.
+
 ## Signed artifact delta compatibility
 
 `mender-delta-create.py` includes the target `version`, `manifest`, optional

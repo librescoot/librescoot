@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Refuse zstd-only firmware until the live legacy feeds are pinned to bridges."""
+"""Decide whether this release may ship zstd payloads.
+
+Refuse zstd-only firmware until the live legacy feeds are pinned to bridges.
+A channel without a published capability anchor stays gzip: its clients
+cannot install zstd until they run an image that declares payload.zstd.
+"""
 import json
 import os
 import re
@@ -43,6 +48,40 @@ def verify(legacy, v2, bridge, current_tag):
     return tags
 
 
+def channel_for(tag):
+    if tag.startswith('v'):
+        return 'stable'
+    for channel in ('testing', 'nightly'):
+        if re.fullmatch(rf'{channel}-\d{{8}}T\d{{6}}', tag):
+            return channel
+    return None
+
+
+def capability_anchor(bridge, current_tag):
+    """Return (anchor tag, None) when zstd is allowed, else (None, reason)."""
+    channel = channel_for(current_tag)
+    if channel is None:
+        return None, f'{current_tag} is not published to a release feed channel'
+    anchors = bridge.get('capability_anchors', {})
+    if not isinstance(anchors, dict):
+        raise ValueError('capability_anchors must be an object')
+    item = anchors.get(channel)
+    if item is None:
+        return None, f'{channel} has no published capability anchor'
+    tag = item.get('tag_name', '') if isinstance(item, dict) else ''
+    pattern = r'v\d+\.\d+\.\d+' if channel == 'stable' else rf'{channel}-\d{{8}}T\d{{6}}'
+    if not re.fullmatch(pattern, tag):
+        raise ValueError(f'{channel}: invalid capability anchor tag')
+    for board in ('mdb', 'dbc'):
+        expected = f'librescoot-unu-{board}-{tag}.mender'
+        candidates = [a for a in item.get('assets', []) if a.get('name') == expected]
+        if len(candidates) != 1 or not re.fullmatch(r'[a-f0-9]{64}', candidates[0].get('sha256') or ''):
+            raise ValueError(f'{channel}: capability anchor lacks verified {board} artifact')
+    if current_tag == tag:
+        return None, f'{tag} is the {channel} capability anchor and must remain gzip-compressed'
+    return tag, None
+
+
 def fetch(path):
     request = urllib.request.Request(f'{BASE}/{path}?build-check={time.time_ns()}',
         headers={'Cache-Control': 'no-cache', 'User-Agent': 'librescoot-firmware-release'})
@@ -54,8 +93,17 @@ def main():
     tag = os.environ.get('CURRENT_TAG', '')
     if not tag:
         raise ValueError('CURRENT_TAG is required')
-    tags = verify(fetch('latest.json'), fetch('v2/latest.json'), fetch('v2/bridge.json'), tag)
+    bridge = fetch('v2/bridge.json')
+    tags = verify(fetch('latest.json'), fetch('v2/latest.json'), bridge, tag)
     print('Legacy feeds pinned to bridge releases:', tags)
+    anchor, reason = capability_anchor(bridge, tag)
+    if anchor:
+        print(f'Capability anchor {anchor} is published; recompressing {tag} to zstd')
+    else:
+        print(f'Keeping gzip payloads: {reason}')
+    if os.environ.get('GITHUB_OUTPUT'):
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            output.write(f'zstd={"true" if anchor else "false"}\n')
 
 
 if __name__ == '__main__':

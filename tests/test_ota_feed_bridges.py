@@ -1,7 +1,11 @@
 import copy
 import importlib.util
+import io
+import os
+import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / '.github/workflows/scripts/verify-ota-feed-bridges.py'
 spec = importlib.util.spec_from_file_location('verify_ota_feed_bridges', SCRIPT)
@@ -37,6 +41,72 @@ class FeedBridgeGuardTest(unittest.TestCase):
         for args in cases:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 verify.verify(*args, 'nightly-20261116T100000')
+
+
+ANCHORS = {'stable': 'v1.5.0', 'testing': 'testing-20261203T100000', 'nightly': 'nightly-20261202T124610'}
+
+
+class CapabilityAnchorTest(unittest.TestCase):
+    def setUp(self):
+        self.bridge = {'version': 1, 'bridges': {c: item(t) for c, t in TAGS.items()},
+                       'capability_anchors': {'nightly': item(ANCHORS['nightly'])}}
+
+    def test_anchored_channel_recompresses(self):
+        self.assertEqual(verify.capability_anchor(self.bridge, 'nightly-20261203T010000'),
+                         (ANCHORS['nightly'], None))
+        self.bridge['capability_anchors']['stable'] = item(ANCHORS['stable'])
+        self.assertEqual(verify.capability_anchor(self.bridge, 'v1.5.1'), (ANCHORS['stable'], None))
+
+    def test_unanchored_channel_stays_gzip(self):
+        cases = {'v1.5.1': 'stable has no', 'testing-20261204T100000': 'testing has no',
+                 'custom-nightly-20261203T010000-feature': 'not published'}
+        for tag, reason in cases.items():
+            with self.subTest(tag=tag):
+                anchor, why = verify.capability_anchor(self.bridge, tag)
+                self.assertIsNone(anchor)
+                self.assertIn(reason, why)
+        del self.bridge['capability_anchors']
+        self.assertIsNone(verify.capability_anchor(self.bridge, 'nightly-20261203T010000')[0])
+
+    def test_anchor_itself_stays_gzip(self):
+        anchor, why = verify.capability_anchor(self.bridge, ANCHORS['nightly'])
+        self.assertIsNone(anchor)
+        self.assertIn('must remain gzip', why)
+
+    def test_malformed_anchor_record_fails(self):
+        cases = []
+        x = copy.deepcopy(self.bridge); x['capability_anchors'] = []; cases.append(x)
+        x = copy.deepcopy(self.bridge); x['capability_anchors']['nightly']['tag_name'] = 'testing-20261203T100000'; cases.append(x)
+        x = copy.deepcopy(self.bridge); x['capability_anchors']['nightly']['assets'].pop(); cases.append(x)
+        x = copy.deepcopy(self.bridge); x['capability_anchors']['nightly'] = 'nightly-20261202T124610'; cases.append(x)
+        for bridge in cases:
+            with self.subTest(bridge=bridge), self.assertRaises(ValueError):
+                verify.capability_anchor(bridge, 'nightly-20261203T010000')
+
+    def run_main(self, tag):
+        documents = {'latest.json': {c: item(t) for c, t in TAGS.items()},
+                     'v2/latest.json': {c: {'tag_name': f'future-{c}'} for c in TAGS},
+                     'v2/bridge.json': self.bridge}
+        with tempfile.TemporaryDirectory() as root:
+            output = os.path.join(root, 'output')
+            with mock.patch.object(verify, 'fetch', lambda path: copy.deepcopy(documents[path])), \
+                    mock.patch.dict(os.environ, {'CURRENT_TAG': tag, 'GITHUB_OUTPUT': output}), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+                verify.main()
+            with open(output) as f:
+                return f.read(), stdout.getvalue()
+
+    def test_main_reports_decision_through_step_output(self):
+        decision, log = self.run_main('nightly-20261203T010000')
+        self.assertEqual(decision, 'zstd=true\n')
+        decision, log = self.run_main('testing-20261204T100000')
+        self.assertEqual(decision, 'zstd=false\n')
+        self.assertIn('testing has no published capability anchor', log)
+
+    def test_main_still_fails_without_bridges(self):
+        del self.bridge['bridges']['nightly']
+        with self.assertRaises(ValueError):
+            self.run_main('nightly-20261203T010000')
 
 
 if __name__ == '__main__':

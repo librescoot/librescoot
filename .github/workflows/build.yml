@@ -252,13 +252,20 @@ jobs:
 
       # Gzip remains the default for all bridge builds. The repository variable
       # is enabled only after the three published feeds are pinned and qualified.
-      - name: Recompress full Mender payloads after bridge cutover
+      # A channel whose capability anchor is not yet published stays gzip.
+      - name: Check zstd payload eligibility
+        id: zstd
         if: ${{ vars.OTA_ZSTD_PAYLOADS == 'true' }}
+        env:
+          CURRENT_TAG: ${{ needs.prepare.outputs.tag }}
+        run: python3 .github/workflows/scripts/verify-ota-feed-bridges.py
+
+      - name: Recompress full Mender payloads after bridge cutover
+        if: ${{ steps.zstd.outputs.zstd == 'true' }}
         env:
           CURRENT_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          python3 .github/workflows/scripts/verify-ota-feed-bridges.py
           command -v zstd >/dev/null || { echo 'release-tools lacks zstd' >&2; exit 1; }
           for variant in unu-mdb unu-dbc; do
             name="librescoot-${variant}-${{ needs.prepare.outputs.version }}.mender"
