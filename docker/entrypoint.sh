@@ -33,13 +33,16 @@ for var in $(compgen -v LAYER_VERSION_); do
     fi
 done
 
+SOURCED_ENV_FILE=""
 if [ -f "$ENV_FILE" ]; then
     echo "Sourcing ${ENV_FILE}..."
+    SOURCED_ENV_FILE="$ENV_FILE"
     source "$ENV_FILE"
 elif [ -f "/opt/yocto-env/$(basename $ENV_FILE)" ]; then
     # Fallback if mounted or copied elsewhere
     echo "Sourcing $(basename $ENV_FILE) from /opt/yocto-env..."
-    source "/opt/yocto-env/$(basename $ENV_FILE)"
+    SOURCED_ENV_FILE="/opt/yocto-env/$(basename $ENV_FILE)"
+    source "$SOURCED_ENV_FILE"
 else
     echo "Warning: Environment file ${ENV_FILE} not found."
 fi
@@ -397,6 +400,16 @@ for var in $(compgen -v | grep '^SRCREV_'); do
         pkg_name="${pkg_name//_/-}"
         echo "Overriding ${pkg_name} with ${val}"
         echo "SRCREV:pn-${pkg_name} = \"${val}\"" >> /yocto/build/conf/local.conf
+        # A pin commented with a bare release tag builds with that tag as its
+        # version; the recipe verifies the tag against the remote.
+        tag=""
+        if [ -n "$SOURCED_ENV_FILE" ]; then
+            tag=$(sed -nE "s/^${var}=\"${val}\"[[:space:]]*#[[:space:]]*(v[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]*$/\1/p" "$SOURCED_ENV_FILE")
+        fi
+        if [ -n "$tag" ]; then
+            echo "Release tag for ${pkg_name}: ${tag}"
+            echo "LIBRESCOOT_RELEASE_TAG:pn-${pkg_name} = \"${tag}\"" >> /yocto/build/conf/local.conf
+        fi
     fi
 done
 

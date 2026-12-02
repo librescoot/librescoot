@@ -224,6 +224,19 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     self.assertIn(f'Recipe: {expected}\n', result.stdout)
 
+    def test_release_tag_comments_become_recipe_tags(self):
+        entry = (ROOT / 'docker/entrypoint.sh').read_text()
+        loop = entry.split('echo "Applying version overrides..."', 1)[1].split('# Apply DISTRO_CODENAME', 1)[0]
+        pins = ('SRCREV_battery_service="4eb82e6cde43bae09aa7d06e996cf8dca1db1e75" # v0.11.0\n'
+                'SRCREV_connect_service="6f56daab5a651903754174948e17dd74d139adcd" # v0.2.2-1-g6f56daa\n'
+                'SRCREV_ums_service="11b3267aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            env, conf = Path(tmp) / 'stable.env', Path(tmp) / 'local.conf'
+            env.write_text(pins)
+            shell(f'source {env}\nSOURCED_ENV_FILE={env}\n' + loop.replace('/yocto/build/conf/local.conf', str(conf)), tmp)
+            tags = [line for line in conf.read_text().splitlines() if line.startswith('LIBRESCOOT_RELEASE_TAG')]
+        self.assertEqual(tags, ['LIBRESCOOT_RELEASE_TAG:pn-battery-service = "v0.11.0"'])
+
     def test_dashboard_build_does_not_clean(self):
         script = (ROOT / 'docker/entrypoint.sh').read_text().split('echo "Starting build process..."', 1)[1]
         for target, package, expected in [('dbc', '', 'librescoot-dbc-image --continue'),
