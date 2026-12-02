@@ -14,10 +14,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: wrynose
-      # This repository's pin must match the qualified downloads-site pin.
-      # An unset or invalid pin refuses cleanup rather than risking the bridge.
-      - name: Delete old Nightlies while retaining the bridge
+      # These repository pins must match the qualified downloads-site pins.
+      # An unset or invalid bridge pin refuses cleanup rather than risking the
+      # bridge; an invalid capability anchor pin does the same.
+      - name: Delete old Nightlies while retaining the bridge and anchor
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OTA_NIGHTLY_BRIDGE_TAG: ${{ vars.OTA_NIGHTLY_BRIDGE_TAG }}
+          OTA_NIGHTLY_CAPABILITY_TAG: ${{ vars.OTA_NIGHTLY_CAPABILITY_TAG }}
         run: python3 .github/workflows/scripts/cleanup-nightlies.py

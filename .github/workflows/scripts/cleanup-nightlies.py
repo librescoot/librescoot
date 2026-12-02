@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the qualified Nightly bridge when pruning old prereleases."""
+"""Keep the qualified Nightly bridge and capability anchor when pruning old prereleases."""
 import json
 import os
 import re
@@ -11,22 +11,31 @@ from urllib.parse import quote
 NIGHTLY_TAG = re.compile(r"^nightly-\d{8}T\d{6}$")
 
 
-def plan(releases, bridge, bridge_tag, keep_latest=30):
-    if not NIGHTLY_TAG.fullmatch(bridge_tag or ""):
-        raise ValueError("OTA_NIGHTLY_BRIDGE_TAG must name the qualified Nightly bridge")
-    if (not isinstance(bridge, dict) or bridge.get("tag_name") != bridge_tag or
-            bridge.get("draft") is not False or bridge.get("prerelease") is not True):
-        raise ValueError("Nightly bridge pin does not resolve to a published prerelease")
-    assets = bridge.get("assets")
+def validate_retained(release, tag, role, variable):
+    if not NIGHTLY_TAG.fullmatch(tag or ""):
+        raise ValueError(f"{variable} must name the qualified Nightly {role}")
+    if (not isinstance(release, dict) or release.get("tag_name") != tag or
+            release.get("draft") is not False or release.get("prerelease") is not True):
+        raise ValueError(f"Nightly {role} pin does not resolve to a published prerelease")
+    assets = release.get("assets")
     if not isinstance(assets, list):
-        raise ValueError("Nightly bridge has no assets")
+        raise ValueError(f"Nightly {role} has no assets")
     for board in ("mdb", "dbc"):
-        name = f"librescoot-unu-{board}-{bridge_tag}.mender"
+        name = f"librescoot-unu-{board}-{tag}.mender"
         matches = [a for a in assets if isinstance(a, dict) and a.get("name") == name]
         if (len(matches) != 1 or not isinstance(matches[0].get("digest"), str) or
                 not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0]["digest"]) or
                 not isinstance(matches[0].get("size"), int) or matches[0]["size"] <= 0):
-            raise ValueError(f"Nightly bridge is missing a digested {board} image")
+            raise ValueError(f"Nightly {role} is missing a digested {board} image")
+
+
+def plan(releases, bridge, bridge_tag, keep_latest=30, anchor=None, anchor_tag=""):
+    validate_retained(bridge, bridge_tag, "bridge", "OTA_NIGHTLY_BRIDGE_TAG")
+    retained = {bridge_tag}
+    # The capability anchor is optional, but once pinned it must outlive the window.
+    if anchor_tag:
+        validate_retained(anchor, anchor_tag, "capability anchor", "OTA_NIGHTLY_CAPABILITY_TAG")
+        retained.add(anchor_tag)
     if not isinstance(releases, list) or keep_latest < 0:
         raise ValueError("invalid release list or retention count")
     candidates = []
@@ -41,7 +50,7 @@ def plan(releases, bridge, bridge_tag, keep_latest=30):
                 raise ValueError("duplicate Nightly tag")
             seen.add(tag)
             candidates.append(tag)
-    return [tag for tag in candidates[keep_latest:] if tag != bridge_tag]
+    return [tag for tag in candidates[keep_latest:] if tag not in retained]
 
 
 def gh(*args):
@@ -66,8 +75,15 @@ def main():
     if not NIGHTLY_TAG.fullmatch(bridge_tag):
         raise ValueError("OTA_NIGHTLY_BRIDGE_TAG must name the qualified Nightly bridge")
     bridge = json.loads(gh("api", f"repos/{repo}/releases/tags/{quote(bridge_tag, safe='')}"))
-    deletions = plan(fetch_releases(repo), bridge, bridge_tag)
-    print(f"Keeping {bridge_tag}; deleting {len(deletions)} old Nightly releases", flush=True)
+    anchor_tag = os.environ.get("OTA_NIGHTLY_CAPABILITY_TAG", "")
+    anchor = None
+    if anchor_tag:
+        if not NIGHTLY_TAG.fullmatch(anchor_tag):
+            raise ValueError("OTA_NIGHTLY_CAPABILITY_TAG must name the qualified Nightly capability anchor")
+        anchor = json.loads(gh("api", f"repos/{repo}/releases/tags/{quote(anchor_tag, safe='')}"))
+    deletions = plan(fetch_releases(repo), bridge, bridge_tag, anchor=anchor, anchor_tag=anchor_tag)
+    kept = " and ".join(filter(None, (bridge_tag, anchor_tag)))
+    print(f"Keeping {kept}; deleting {len(deletions)} old Nightly releases", flush=True)
     for tag in deletions:
         if dry_run:
             print(f"would delete {tag}")

@@ -111,6 +111,10 @@ The next release of that channel is then built with zstd payloads. Never publish
 a zstd release of a channel before its anchor is pinned; the downloads site
 refuses to deploy a v2 feed with zstd releases and no anchor.
 
+The Nightly cleanup workflow keeps the release named by this repository's
+`OTA_NIGHTLY_CAPABILITY_TAG` alongside the Nightly bridge. Keep it equal to the
+downloads site's pin of the same name.
+
 ## Signed artifact delta compatibility
 
 `mender-delta-create.py` includes the target `version`, `manifest`, optional

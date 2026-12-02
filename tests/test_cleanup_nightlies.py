@@ -11,9 +11,12 @@ spec.loader.exec_module(cleanup)
 PIN = 'nightly-20261115T100000'
 
 
-def bridge():
-    return {'tag_name': PIN, 'draft': False, 'prerelease': True,
-            'assets': [{'name': f'librescoot-unu-{board}-{PIN}.mender', 'size': 100,
+ANCHOR = 'nightly-20261202T124610'
+
+
+def bridge(tag=PIN):
+    return {'tag_name': tag, 'draft': False, 'prerelease': True,
+            'assets': [{'name': f'librescoot-unu-{board}-{tag}.mender', 'size': 100,
                         'digest': 'sha256:' + 'a' * 64} for board in ('mdb', 'dbc')]}
 
 
@@ -53,6 +56,19 @@ class CleanupTests(unittest.TestCase):
                     release('nightly-20261005T100000')]
         self.assertEqual(cleanup.plan(releases, bridge(), PIN, keep_latest=0),
                          ['nightly-20261001T100000', 'nightly-20261005T100000'])
+
+    def test_retains_capability_anchor_outside_window(self):
+        releases = [release(f'nightly-202612{i:02d}T200000') for i in range(3, 6)]
+        releases.extend([release(ANCHOR), release(PIN), release('nightly-20261001T100000')])
+        self.assertEqual(cleanup.plan(releases, bridge(), PIN, keep_latest=1, anchor=bridge(ANCHOR), anchor_tag=ANCHOR),
+                         ['nightly-20261204T200000', 'nightly-20261205T200000', 'nightly-20261001T100000'])
+
+    def test_invalid_capability_anchor_never_produces_deletions(self):
+        releases = [release('nightly-20261001T100000')]
+        for bad_tag, anchor in (('testing-20261202T124610', bridge(ANCHOR)), (ANCHOR, None),
+                                (ANCHOR, {**bridge(ANCHOR), 'draft': True}), (ANCHOR, {**bridge(ANCHOR), 'assets': []})):
+            with self.subTest(tag=bad_tag, anchor=anchor), self.assertRaises(ValueError):
+                cleanup.plan(releases, bridge(), PIN, keep_latest=0, anchor=anchor, anchor_tag=bad_tag)
 
     def test_rejects_duplicate_candidate_tags(self):
         releases = [release('nightly-20261001T100000'), release('nightly-20261001T100000')]
