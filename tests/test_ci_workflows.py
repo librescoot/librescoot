@@ -28,7 +28,9 @@ class WorkflowTests(unittest.TestCase):
         run_name = workflow('build.yml')['run-name']
         normalized = ' '.join(run_name.split())
         expected = (
-            "${{ github.event_name == 'workflow_dispatch' "
+            "${{ github.event_name == 'workflow_dispatch' && inputs.scheduled "
+            "&& 'Scheduled build: nightly' "
+            "|| github.event_name == 'workflow_dispatch' "
             "&& inputs.channel == 'nightly' "
             "&& inputs.meta_librescoot_branch != '' "
             "&& inputs.meta_librescoot_branch != 'wrynose' "
@@ -112,17 +114,28 @@ class WorkflowTests(unittest.TestCase):
     def test_change_gate(self):
         steps = workflow('build.yml')['jobs']['prepare']['steps']
         script = next(s['run'] for s in steps if s.get('id') == 'check')
-        for event, ref, response, expected in [
-            ('schedule', 'refs/heads/wrynose', '[]', 'false'),
-            ('schedule', 'refs/heads/wrynose', '[{}]', 'true'),
-            ('workflow_dispatch', 'refs/heads/wrynose', '[]', 'true'),
-            ('push', 'refs/tags/v1.3.2', '[]', 'true'),
+        timer_run = '{"workflow_runs":[{"display_title":"Scheduled build: nightly"}]}'
+        manual_run = '{"workflow_runs":[{"display_title":"Manual build: nightly"}]}'
+        for event, ref, scheduled, response, expected in [
+            ('schedule', 'refs/heads/wrynose', '', '[]', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', '[{}]', 'true'),
+            ('schedule', 'refs/heads/wrynose', '', timer_run, 'false'),
+            ('schedule', 'refs/heads/wrynose', '', manual_run, 'true'),
+            ('schedule', 'refs/heads/wrynose', '', 'not json', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'false', '[]', 'true'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[]', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[{}]', 'true'),
+            ('push', 'refs/tags/v1.3.2', '', '[]', 'true'),
         ]:
-            with self.subTest(event=event, response=response), tempfile.TemporaryDirectory() as tmp:
-                rendered = script.replace('${{ github.event_name }}', event).replace('${{ github.ref }}', ref)
+            with self.subTest(event=event, scheduled=scheduled, response=response), \
+                    tempfile.TemporaryDirectory() as tmp:
+                rendered = (script.replace('${{ github.event_name }}', event)
+                            .replace('${{ github.ref }}', ref)
+                            .replace('${{ github.repository }}', 'librescoot/librescoot'))
                 output = Path(tmp) / 'output'
                 shell('curl() { printf "%s" "$RESPONSE"; };\n' + rendered,
-                      tmp, RESPONSE=response, GITHUB_OUTPUT=str(output))
+                      tmp, RESPONSE=response, GITHUB_OUTPUT=str(output),
+                      GITHUB_TOKEN='test', SCHEDULED_DISPATCH=scheduled)
                 self.assertEqual(output.read_text().strip(), f'has_changes={expected}')
 
     def test_release_uses_pinned_tools_image(self):
