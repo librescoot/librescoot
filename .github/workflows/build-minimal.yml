@@ -24,7 +24,7 @@ permissions:
 jobs:
   prepare:
     name: Generate build version
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:

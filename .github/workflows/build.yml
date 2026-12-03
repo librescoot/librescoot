@@ -52,7 +52,7 @@ on:
 jobs:
   prepare:
     name: Prepare Build
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
       timestamp: ${{ steps.set-timestamp.outputs.timestamp }}
