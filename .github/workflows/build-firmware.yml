@@ -163,6 +163,41 @@ jobs:
             exit 1
           fi
 
+      # An image assembled from stale build state reports an old version. The
+      # check fails nightly builds; the other channels warn until it has run
+      # clean there.
+      - name: Verify image version
+        env:
+          EXPECTED: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -uo pipefail
+
+          ROOTFS=$(sudo find yocto/build -maxdepth 7 -type d \
+            -path "*/work/*/librescoot-${{ inputs.target }}-image/*/rootfs" \
+            -print -quit 2>/dev/null)
+
+          if [ -z "$ROOTFS" ]; then
+            echo "::warning::Could not locate rootfs; skipping image version check"
+            exit 0
+          fi
+
+          # /etc/os-release is a symlink that would resolve on the host.
+          ACTUAL=$(sudo sed -n 's/^VERSION_ID=//p' "$ROOTFS/usr/lib/os-release" | tr -d '"') || true
+          echo "os-release VERSION_ID: ${ACTUAL:-<none>}, expected: $EXPECTED"
+
+          # os-release lower-cases VERSION_ID.
+          if [ -n "$ACTUAL" ] && [ "${ACTUAL,,}" = "${EXPECTED,,}" ]; then
+            exit 0
+          fi
+
+          MESSAGE="Image reports version '${ACTUAL:-<none>}' but this build is $EXPECTED"
+          if [ "$CHANNEL" = "nightly" ]; then
+            echo "::error::$MESSAGE"
+            exit 1
+          fi
+          echo "::warning::$MESSAGE"
+
       - name: Ensure parallel gzip is installed
         run: |
           if ! command -v pigz >/dev/null 2>&1; then
@@ -247,9 +282,31 @@ jobs:
             "artifacts/${{ inputs.target }}/librescoot-${{ inputs.variant_id }}-${{ inputs.version }}.spdx.json.gz"
 
       - name: Upload firmware artifacts
+        id: upload
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: librescoot-${{ inputs.variant_id }}-${{ inputs.version }}
           path: artifacts/${{ inputs.target }}/*
           retention-days: ${{ inputs.retention_days }}
           compression-level: 0
+
+      # Runner network outages (DNS failures, unreachable network, stalled
+      # transfers) have failed finished builds at the upload. Record what the
+      # resolver sees, wait, and try once more.
+      - name: Wait before retrying the upload
+        if: steps.upload.outcome == 'failure'
+        run: |
+          getent hosts github.com api.github.com || true
+          resolvectl status 2>/dev/null | head -n 30 || true
+          sleep 90
+
+      - name: Retry firmware artifact upload
+        if: steps.upload.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: librescoot-${{ inputs.variant_id }}-${{ inputs.version }}
+          path: artifacts/${{ inputs.target }}/*
+          retention-days: ${{ inputs.retention_days }}
+          compression-level: 0
+          overwrite: true

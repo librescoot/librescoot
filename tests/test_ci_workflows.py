@@ -250,6 +250,46 @@ class WorkflowTests(unittest.TestCase):
             tags = [line for line in conf.read_text().splitlines() if line.startswith('LIBRESCOOT_RELEASE_TAG')]
         self.assertEqual(tags, ['LIBRESCOOT_RELEASE_TAG:pn-battery-service = "v0.11.0"'])
 
+    def test_image_version_check(self):
+        steps = workflow('build-firmware.yml')['jobs']['build']['steps']
+        script = next(s['run'] for s in steps if s['name'] == 'Verify image version')
+        script = script.replace('${{ inputs.target }}', 'mdb')
+        for content, expected, channel, passes in [
+            ('VERSION_ID=nightly-20260102t030405\n', 'nightly-20260102T030405', 'nightly', True),
+            ('ID=x\nVERSION_ID="v1.4.4"\n', 'v1.4.4', 'stable', True),
+            ('VERSION_ID=nightly-20260101t000000\n', 'nightly-20260102T030405', 'nightly', False),
+            ('ID=x\n', 'nightly-20260102T030405', 'nightly', False),
+            ('VERSION_ID=v1.4.3\n', 'v1.4.4', 'stable', True),
+            ('VERSION_ID=testing-1\n', 'testing-2', 'testing', True),
+            (None, 'nightly-20260102T030405', 'nightly', True),
+            ('', 'v1.4.4', 'stable', True),
+            ('', 'nightly-20260102T030405', 'nightly', False),
+        ]:
+            with self.subTest(content=content, channel=channel), tempfile.TemporaryDirectory() as tmp:
+                if content is not None:
+                    lib = Path(tmp) / 'yocto/build/tmp/work/unu_mdb-oe-linux-gnueabi/librescoot-mdb-image/1.0/rootfs/usr/lib'
+                    lib.mkdir(parents=True)
+                    if content:
+                        (lib / 'os-release').write_text(content)
+                else:
+                    (Path(tmp) / 'yocto/build').mkdir(parents=True)
+                result = subprocess.run(['bash', '-e', '-c', 'sudo() { "$@"; };\n' + script], cwd=tmp,
+                                        env={**os.environ, 'EXPECTED': expected, 'CHANNEL': channel},
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, passes, result.stdout + result.stderr)
+                mismatch = content is not None and expected.lower() not in content
+                self.assertEqual('reports version' in result.stdout, mismatch, result.stdout)
+
+    def test_artifact_upload_is_retried_once(self):
+        steps = workflow('build-firmware.yml')['jobs']['build']['steps']
+        first = next(s for s in steps if s.get('name') == 'Upload firmware artifacts')
+        retry = next(s for s in steps if s.get('name') == 'Retry firmware artifact upload')
+        self.assertEqual(first['continue-on-error'], 'true')
+        self.assertEqual(retry['if'], "steps.upload.outcome == 'failure'")
+        self.assertNotIn('continue-on-error', retry)
+        self.assertEqual({**first['with'], 'overwrite': 'true'}, retry['with'])
+        self.assertEqual(first['uses'], retry['uses'])
+
     def test_layer_ref_checkout(self):
         entry = (ROOT / 'docker/entrypoint.sh').read_text()
         functions = entry.split('# Retry a command with exponential backoff', 1)[1].split(
