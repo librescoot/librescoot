@@ -1,4 +1,7 @@
 """Offline CI contract tests. Run: python3 -m unittest discover -s tests (PyYAML required)."""
+import gzip
+import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -234,6 +237,48 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('.zmender', script)
         self.assertLess(position, next(i for i, item in enumerate(steps) if item.get('name') == 'Create delta patches'))
         self.assertLess(position, next(i for i, item in enumerate(steps) if item.get('name') == 'Generate SHA256SUMS'))
+
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd required')
+    def test_zstd_recompression_replaces_both_payloads_or_neither(self):
+        steps = workflow('build.yml')['jobs']['create-release']['steps']
+        script = next(s['run'] for s in steps
+                      if s.get('name') == 'Recompress full Mender payloads after bridge cutover')
+        script = script.replace('${{ needs.prepare.outputs.version }}', 'test-version')
+        for broken in (None, 'unu-mdb', 'unu-dbc'):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as tmp:
+                shutil.copy(ROOT / 'mender-recompress-zstd.py', tmp)
+                originals = {}
+                for variant in ('unu-mdb', 'unu-dbc'):
+                    path = (Path(tmp) / 'artifacts' / f'librescoot-{variant}-test-version'
+                            / f'librescoot-{variant}-test-version.mender')
+                    path.parent.mkdir(parents=True)
+                    members = {'version': b'{"format":"mender","version":3}', 'manifest': b'manifest',
+                               'header.tar.gz': b'header',
+                               'data/0000.tar.gz': gzip.compress(variant.encode() * 4096, mtime=0)}
+                    if variant == broken:
+                        del members['manifest']
+                    with tarfile.open(path, 'w') as archive:
+                        for name, data in members.items():
+                            info = tarfile.TarInfo(name)
+                            info.size = len(data)
+                            archive.addfile(info, io.BytesIO(data))
+                    originals[path] = path.read_bytes()
+                marker = Path(tmp) / 'artifacts' / 'librescoot-nightly-test.ota-zstd.json'
+                if broken:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        shell(script, tmp, CURRENT_TAG='nightly-test')
+                    for path, data in originals.items():
+                        self.assertEqual(path.read_bytes(), data)
+                    self.assertFalse(marker.exists())
+                    continue
+                shell(script, tmp, CURRENT_TAG='nightly-test')
+                for path in originals:
+                    with tarfile.open(path, 'r:') as archive:
+                        self.assertEqual(archive.getnames(),
+                                         ['version', 'manifest', 'header.tar.gz', 'data/0000.tar.zst'])
+                    self.assertFalse(Path(f'{path}.zstd.tmp').exists())
+                self.assertEqual(json.loads(marker.read_text()),
+                                 {'version': 1, 'payload_compression': 'zstd', 'tag': 'nightly-test'})
 
     @unittest.skipUnless(shutil.which('pigz'), 'pigz required')
     def test_artifact_packaging(self):
