@@ -49,7 +49,7 @@ class WorkflowTests(unittest.TestCase):
         release = workflow('build.yml')
         minimal = workflow('build-minimal.yml')
         shared = workflow('build-firmware.yml')
-        self.assertEqual(set(release['jobs']), {'prepare', 'build', 'create-release'})
+        self.assertEqual(set(release['jobs']), {'prepare', 'alert-timer', 'build', 'create-release'})
         self.assertEqual(set(release['on']), {'schedule', 'push', 'workflow_dispatch'})
         self.assertNotIn('minimal_only', release['on']['workflow_dispatch']['inputs'])
         self.assertEqual(set(minimal['on']), {'workflow_dispatch'})
@@ -116,16 +116,22 @@ class WorkflowTests(unittest.TestCase):
         script = next(s['run'] for s in steps if s.get('id') == 'check')
         timer_run = '{"workflow_runs":[{"display_title":"Scheduled build: nightly"}]}'
         manual_run = '{"workflow_runs":[{"display_title":"Manual build: nightly"}]}'
-        for event, ref, scheduled, response, expected in [
-            ('schedule', 'refs/heads/wrynose', '', '[]', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', '[{}]', 'true'),
-            ('schedule', 'refs/heads/wrynose', '', timer_run, 'false'),
-            ('schedule', 'refs/heads/wrynose', '', manual_run, 'true'),
-            ('schedule', 'refs/heads/wrynose', '', 'not json', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'false', '[]', 'true'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[]', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[{}]', 'true'),
-            ('push', 'refs/tags/v1.3.2', '', '[]', 'true'),
+        # The stubbed curl answers both the run list and the commit lists, so
+        # an object response also counts as changes found in the commit check.
+        for event, ref, scheduled, response, expected, timer_missing in [
+            ('schedule', 'refs/heads/wrynose', '', '[]', 'false', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', '[{}]', 'true', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', timer_run, 'false', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', manual_run, 'true', 'true'),
+            ('schedule', 'refs/heads/wrynose', '', '{"workflow_runs":[]}', 'true', 'true'),
+            ('schedule', 'refs/heads/wrynose', '', '{"message":"rate limited"}', 'true', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', 'not json', 'false', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', '', 'false', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'false', '[]', 'true', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[]', 'false', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[{}]', 'true', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '{"workflow_runs":[]}', 'true', 'false'),
+            ('push', 'refs/tags/v1.3.2', '', '[]', 'true', 'false'),
         ]:
             with self.subTest(event=event, scheduled=scheduled, response=response), \
                     tempfile.TemporaryDirectory() as tmp:
@@ -136,7 +142,20 @@ class WorkflowTests(unittest.TestCase):
                 shell('curl() { printf "%s" "$RESPONSE"; };\n' + rendered,
                       tmp, RESPONSE=response, GITHUB_OUTPUT=str(output),
                       GITHUB_TOKEN='test', SCHEDULED_DISPATCH=scheduled)
-                self.assertEqual(output.read_text().strip(), f'has_changes={expected}')
+                self.assertEqual(output.read_text().splitlines(),
+                                 [f'timer_missing={timer_missing}', f'has_changes={expected}'])
+
+    def test_missing_timer_dispatch_is_reported(self):
+        release = workflow('build.yml')
+        alert = release['jobs']['alert-timer']
+        self.assertEqual(alert['needs'], 'prepare')
+        self.assertEqual(alert['if'], "${{ needs.prepare.outputs.timer_missing == 'true' }}")
+        self.assertEqual(alert['uses'], './.github/workflows/notify-failure.yml')
+        self.assertEqual(alert['permissions'], {'contents': 'read', 'issues': 'write'})
+        self.assertEqual(release['jobs']['prepare']['outputs']['timer_missing'],
+                         '${{ steps.check.outputs.timer_missing }}')
+        # The build must not wait for, or depend on, the alert.
+        self.assertEqual(release['jobs']['build']['needs'], 'prepare')
 
     def test_release_uses_pinned_tools_image(self):
         release = workflow('build.yml')

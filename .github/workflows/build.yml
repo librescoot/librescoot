@@ -67,6 +67,7 @@ jobs:
       contents: read
     outputs:
       has_changes: ${{ steps.check.outputs.has_changes }}
+      timer_missing: ${{ steps.check.outputs.timer_missing }}
       timestamp: ${{ steps.set-timestamp.outputs.timestamp }}
       timestamp_iso: ${{ steps.set-timestamp.outputs.timestamp_iso }}
       version: ${{ steps.set-version.outputs.version }}
@@ -119,16 +120,29 @@ jobs:
           
           # GitHub's cron fires hours late. When the lsbuild timer already
           # dispatched tonight's scheduled build, the cron run has nothing to do.
+          # The cron has arrived up to 21.4 hours late, and the dispatch of the
+          # night before is by then more than 25 hours old, so a 25 hour window
+          # finds tonight's dispatch and never last night's.
           TIMER_RAN=0
+          TIMER_MISSING=false
           if [ "${{ github.event_name }}" == "schedule" ]; then
-            RECENT=$(date -u -d '20 hours ago' '+%Y-%m-%dT%H:%M:%SZ')
+            RECENT=$(date -u -d '25 hours ago' '+%Y-%m-%dT%H:%M:%SZ')
             RUNS=$(curl -s -H "Authorization: Bearer ${GITHUB_TOKEN}" \
               "https://api.github.com/repos/${{ github.repository }}/actions/workflows/build.yml/runs?event=workflow_dispatch&created=%3E%3D${RECENT}&per_page=100")
-            TIMER_RAN=$(echo "$RUNS" | jq '[(.workflow_runs? // [])[]? | select(.display_title == "Scheduled build: nightly")] | length') || TIMER_RAN=0
+            # -1: the run list could not be read, so nothing is known about the timer.
+            TIMER_RAN=$(echo "$RUNS" | jq 'if (.workflow_runs | type) == "array"
+              then [.workflow_runs[] | select(.display_title == "Scheduled build: nightly")] | length
+              else -1 end' 2>/dev/null) || TIMER_RAN=-1
+            TIMER_RAN=${TIMER_RAN:--1}
+            if [ "$TIMER_RAN" -eq 0 ]; then
+              TIMER_MISSING=true
+              echo "::warning::No timer-dispatched scheduled build in the last 25 hours. This cron run takes over."
+            fi
           fi
+          echo "timer_missing=${TIMER_MISSING}" >> $GITHUB_OUTPUT
 
           if [ "$TIMER_RAN" -gt 0 ]; then
-            echo "The timer already dispatched a scheduled build in the last 20 hours. Skipping."
+            echo "The timer already dispatched a scheduled build in the last 25 hours. Skipping."
           # Always build if manually triggered or pushed as a release tag
           elif { [ "${{ github.event_name }}" == "workflow_dispatch" ] && [ "$SCHEDULED_DISPATCH" != "true" ]; } \
              || [[ "${{ github.ref }}" == refs/tags/v* ]]; then
@@ -210,6 +224,20 @@ jobs:
           echo "Version: $VERSION"
           echo "Tag: $TAG"
           echo "Prerelease: $PRERELEASE"
+
+  # The nightly is dispatched by a timer on lsbuild, with a token that expires.
+  # When that stops, the cron fallback above still builds, hours late, and
+  # nobody is told unless this job says so.
+  alert-timer:
+    name: Report the missing timer dispatch
+    needs: prepare
+    if: ${{ needs.prepare.outputs.timer_missing == 'true' }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      what: The lsbuild nightly timer dispatch
 
   build:
     name: Build Firmware (${{ matrix.target }})
