@@ -250,6 +250,48 @@ class WorkflowTests(unittest.TestCase):
             tags = [line for line in conf.read_text().splitlines() if line.startswith('LIBRESCOOT_RELEASE_TAG')]
         self.assertEqual(tags, ['LIBRESCOOT_RELEASE_TAG:pn-battery-service = "v0.11.0"'])
 
+    def test_layer_ref_checkout(self):
+        entry = (ROOT / 'docker/entrypoint.sh').read_text()
+        functions = entry.split('# Retry a command with exponential backoff', 1)[1].split(
+            'git config --global --add safe.directory', 1)[0]
+        git = 'git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main'
+        with tempfile.TemporaryDirectory() as tmp:
+            shell(f'{git} init -q remote && cd remote && {git} commit -q --allow-empty -m one'
+                  f' && {git} tag v1.0.0 && {git} branch feature && {git} checkout -q feature'
+                  f' && {git} commit -q --allow-empty -m two && {git} checkout -q main', tmp)
+            remote = Path(tmp) / 'remote'
+            feature = shell('git rev-parse feature', remote).stdout.strip()
+
+            def checkout(ref):
+                return subprocess.run(
+                    ['bash', '-e', '-o', 'pipefail', '-c',
+                     functions + f'\nclone_layer layer "{ref}" "{remote}" layer >/dev/null\n'
+                     'git -C layer rev-parse HEAD'],
+                    cwd=tmp, text=True, capture_output=True)
+
+            for ref in ['feature', feature, feature[:12]]:
+                with self.subTest(ref=ref):
+                    result = checkout(ref)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), feature)
+            result = checkout('v1.0.0')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(result.stdout.strip(), feature)
+
+            # A branch that moved on the remote is followed.
+            shell(f'{git} checkout -q feature && {git} commit -q --allow-empty -m three'
+                  f' && {git} checkout -q main', remote)
+            moved = shell('git rev-parse feature', remote).stdout.strip()
+            self.assertEqual(checkout('feature').stdout.strip(), moved)
+
+            # A branch deleted on the remote must fail, although the clone
+            # still has a local branch of that name from the earlier builds.
+            shell('git branch -q -D feature', remote)
+            result = checkout('feature')
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("ref 'feature' is not a branch or tag", result.stderr)
+            self.assertNotEqual(checkout('no-such-ref').returncode, 0)
+
     def test_dashboard_build_does_not_clean(self):
         script = (ROOT / 'docker/entrypoint.sh').read_text().split('echo "Starting build process..."', 1)[1]
         for target, package, expected in [('dbc', '', 'librescoot-dbc-image --continue'),

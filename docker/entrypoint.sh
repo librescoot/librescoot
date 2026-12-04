@@ -114,8 +114,9 @@ clone_layer() {
                 git merge --abort
             fi
         fi
-        # Fetch all refs (branches, tags, etc.)
-        retry_with_backoff git fetch origin --tags --force
+        # Fetch all refs (branches, tags, etc.). Prune so a branch deleted on
+        # the remote stops resolving in this long-lived clone.
+        retry_with_backoff git fetch origin --tags --force --prune
     fi
 
     # Determine if ref is a branch, tag, or commit
@@ -129,10 +130,14 @@ clone_layer() {
         # It's a tag
         echo "Checking out tag $ref..."
         git checkout -f "$ref"
-    else
-        # Assume it's a commit hash or short hash
+    elif [[ "$ref" =~ ^[0-9a-f]{7,40}$ ]]; then
         echo "Checking out commit $ref..."
-        git checkout -f "$ref"
+        git checkout -f --detach "$ref"
+    else
+        # Not a remote branch, tag or commit. A local branch left over from an
+        # earlier build must not satisfy the ref: it no longer tracks anything.
+        echo "Error: $name ref '$ref' is not a branch or tag on $repo_url" >&2
+        return 1
     fi
 
     cd - > /dev/null
