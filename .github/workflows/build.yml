@@ -75,47 +75,16 @@ jobs:
       prerelease: ${{ steps.set-version.outputs.prerelease }}
       channel: ${{ steps.set-version.outputs.channel }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/workflows/scripts
+
       - name: Get latest commits
         id: check
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCHEDULED_DISPATCH: ${{ inputs.scheduled }}
         run: |
-          # Check for new commits in relevant repositories
-          REPOS=(
-            "librescoot/librescoot"
-            "librescoot/meta-librescoot"
-            "librescoot/ecu-service"
-            "librescoot/event-service"
-            "librescoot/vehicle-service"
-            "librescoot/battery-service"
-            "librescoot/bluetooth-service"
-            "librescoot/update-service"
-            "librescoot/version-service"
-            "librescoot/pm-service"
-            "librescoot/modem-service"
-            "librescoot/ums-service"
-            "librescoot/settings-service"
-            "librescoot/trip-service"
-            "librescoot/dbc-backlight-service"
-            "librescoot/lsc"
-            "librescoot/alarm-service"
-            "librescoot/data-server"
-            "rescoot/radio-gaga"
-            "librescoot/uplink-service"
-            "librescoot/redis-ipc"
-            "librescoot/librefsm"
-            "librescoot/pn7150"
-            "librescoot/boot-animation"
-            "librescoot/dbc-dispatcher"
-            "librescoot/kernel-module-imx-pwm-led"
-            "librescoot/keycard-service"
-            "librescoot/scootui-qt"
-            "librescoot/scootui-tui"
-          )
-
-          SINCE=$(date -u -d '24 hours ago' '+%Y-%m-%dT%H:%M:%SZ')
-          
           HAS_CHANGES=false
           
           # GitHub's cron fires hours late. When the lsbuild timer already
@@ -149,16 +118,20 @@ jobs:
             HAS_CHANGES=true
             echo "Manual trigger or tag push detected. Forcing build."
           else
-            for REPO in "${REPOS[@]}"; do
-              echo "Checking repo ${REPO}..."
-              COMMITS=$(curl -s "https://api.github.com/repos/${REPO}/commits?since=${SINCE}")
-              echo "Found $(echo "$COMMITS" | jq 'length') commits since $SINCE"
-              if [ "$(echo "$COMMITS" | jq 'length')" -gt 0 ]; then
-                HAS_CHANGES=true
-                echo "Found new commits in ${REPO}"
-                break
-              fi
-            done
+            # Build exactly when the release job would publish: both ask
+            # changelog.sh for commits since the previous nightly release.
+            # If that cannot be answered cleanly, build and let the release
+            # job decide.
+            if CHANNEL=nightly CURRENT_SHA="$GITHUB_SHA" REPO="${{ github.repository }}" \
+                UNTIL_ISO="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" GITHUB_OUTPUT="$RUNNER_TEMP/changelog" \
+                bash .github/workflows/scripts/changelog.sh 2> "$RUNNER_TEMP/changelog.log" \
+                && ! grep -q '^Warning:' "$RUNNER_TEMP/changelog.log"; then
+              HAS_CHANGES=$(sed -n 's/^has_changes=//p' "$RUNNER_TEMP/changelog" | tail -n 1)
+            else
+              HAS_CHANGES=true
+              echo "::warning::Could not list the changes since the last nightly. Building."
+            fi
+            cat "$RUNNER_TEMP/changelog.log"
           fi
           
           echo "has_changes=${HAS_CHANGES}" >> $GITHUB_OUTPUT

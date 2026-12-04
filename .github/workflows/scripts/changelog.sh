@@ -68,36 +68,11 @@ DEPENDENCY_ACTIVITY_REPOS=(
   "librescoot/pn7150"
 )
 
-NIGHTLY_TIMEWINDOW_REPOS=(
-  "librescoot/librescoot"
-  "librescoot/meta-librescoot"
-  "librescoot/ecu-service"
-  "librescoot/event-service"
-  "librescoot/vehicle-service"
-  "librescoot/battery-service"
-  "librescoot/bluetooth-service"
-  "librescoot/modem-service"
-  "librescoot/version-service"
-  "librescoot/update-service"
-  "librescoot/ums-service"
-  "librescoot/settings-service"
-  "librescoot/trip-service"
-  "librescoot/pm-service"
-  "librescoot/dbc-backlight-service"
-  "librescoot/lsc"
-  "librescoot/alarm-service"
-  "librescoot/data-server"
-  "rescoot/radio-gaga"
-  "librescoot/uplink-service"
-  "librescoot/redis-ipc"
-  "librescoot/librefsm"
-  "librescoot/pn7150"
-  "librescoot/boot-animation"
-  "librescoot/dbc-dispatcher"
-  "librescoot/kernel-module-imx-pwm-led"
-  "librescoot/keycard-service"
-  "librescoot/scootui-qt"
-  "librescoot/scootui-tui"
+# Every repository that can change a nightly image: the layers, each pinned
+# component and the libraries they build against.
+mapfile -t NIGHTLY_TIMEWINDOW_REPOS < <(
+  printf '%s\n' "$TOP_REPO" "$META_REPO"
+  printf '%s\n' "${SRCREV_REPO[@]}" "${DEPENDENCY_ACTIVITY_REPOS[@]}" | sort
 )
 
 CHANGELOG=""
@@ -166,8 +141,9 @@ commits_timewindow() {
   local commits
   commits=$(curl -sS "${AUTH[@]}" \
     "https://api.github.com/repos/${repo}/commits?since=${since}&until=${until}")
-  if ! echo "$commits" | jq empty 2>/dev/null; then
-    echo "Warning: could not parse commits for ${repo}" >&2
+  # An API error is a JSON object, which must not be read as a commit list.
+  if ! echo "$commits" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "Warning: could not read commits for ${repo}" >&2
     return 0
   fi
   render_commits "$repo" "$commits" || true

@@ -116,34 +116,76 @@ class WorkflowTests(unittest.TestCase):
         script = next(s['run'] for s in steps if s.get('id') == 'check')
         timer_run = '{"workflow_runs":[{"display_title":"Scheduled build: nightly"}]}'
         manual_run = '{"workflow_runs":[{"display_title":"Manual build: nightly"}]}'
-        # The stubbed curl answers both the run list and the commit lists, so
-        # an object response also counts as changes found in the commit check.
-        for event, ref, scheduled, response, expected, timer_missing in [
-            ('schedule', 'refs/heads/wrynose', '', '[]', 'false', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', '[{}]', 'true', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', timer_run, 'false', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', manual_run, 'true', 'true'),
-            ('schedule', 'refs/heads/wrynose', '', '{"workflow_runs":[]}', 'true', 'true'),
-            ('schedule', 'refs/heads/wrynose', '', '{"message":"rate limited"}', 'true', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', 'not json', 'false', 'false'),
-            ('schedule', 'refs/heads/wrynose', '', '', 'false', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'false', '[]', 'true', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[]', 'false', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '[{}]', 'true', 'false'),
-            ('workflow_dispatch', 'refs/heads/wrynose', 'true', '{"workflow_runs":[]}', 'true', 'false'),
-            ('push', 'refs/tags/v1.3.2', '', '[]', 'true', 'false'),
+        no_runs = '{"workflow_runs":[]}'
+        api_error = '{"message":"rate limited"}'
+        commit = '[{"sha":"abc1234","html_url":"https://example.org/c","commit":{"message":"fix: example"}}]'
+        last_nightly = '[{"tag_name":"nightly-20260102T030405","prerelease":true,"draft":false}]'
+        for event, ref, scheduled, runs, releases, commits, expected, timer_missing in [
+            # The timer already dispatched tonight's build.
+            ('schedule', 'refs/heads/wrynose', '', timer_run, last_nightly, commit, 'false', 'false'),
+            # No timer dispatch: the cron run takes over and reports it.
+            ('schedule', 'refs/heads/wrynose', '', manual_run, last_nightly, commit, 'true', 'true'),
+            ('schedule', 'refs/heads/wrynose', '', no_runs, last_nightly, '[]', 'false', 'true'),
+            # An unreadable run list says nothing about the timer.
+            ('schedule', 'refs/heads/wrynose', '', api_error, last_nightly, '[]', 'false', 'false'),
+            ('schedule', 'refs/heads/wrynose', '', 'not json', last_nightly, commit, 'true', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, last_nightly, '[]', 'false', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, last_nightly, commit, 'true', 'false'),
+            # No earlier nightly: the last 24 hours decide.
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, '[]', '[]', 'false', 'false'),
+            # Unreadable commit or release lists build rather than skip.
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, last_nightly, api_error, 'true', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, last_nightly, 'not json', 'true', 'false'),
+            ('workflow_dispatch', 'refs/heads/wrynose', 'true', no_runs, api_error, '[]', 'true', 'false'),
+            # Manual builds and release tags never ask.
+            ('workflow_dispatch', 'refs/heads/wrynose', 'false', no_runs, api_error, '[]', 'true', 'false'),
+            ('push', 'refs/tags/v1.3.2', '', no_runs, api_error, '[]', 'true', 'false'),
         ]:
-            with self.subTest(event=event, scheduled=scheduled, response=response), \
-                    tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(event=event, scheduled=scheduled, runs=runs, releases=releases,
+                              commits=commits), tempfile.TemporaryDirectory() as tmp:
+                tools = Path(tmp) / 'bin'
+                tools.mkdir()
+                (tools / 'curl').write_text(
+                    '#!/bin/sh\n'
+                    'for url; do :; done\n'
+                    'echo "$url" >> "$URL_LOG"\n'
+                    'case "$url" in\n'
+                    '  */actions/workflows/*) printf "%s" "$RUNS" ;;\n'
+                    '  */releases\\?*) printf "%s" "$RELEASES" ;;\n'
+                    '  *) printf "%s" "$COMMITS" ;;\n'
+                    'esac\n')
+                (tools / 'curl').chmod(0o755)
                 rendered = (script.replace('${{ github.event_name }}', event)
                             .replace('${{ github.ref }}', ref)
                             .replace('${{ github.repository }}', 'librescoot/librescoot'))
                 output = Path(tmp) / 'output'
-                shell('curl() { printf "%s" "$RESPONSE"; };\n' + rendered,
-                      tmp, RESPONSE=response, GITHUB_OUTPUT=str(output),
-                      GITHUB_TOKEN='test', SCHEDULED_DISPATCH=scheduled)
+                urls = Path(tmp) / 'urls'
+                urls.touch()
+                shell(rendered, ROOT, PATH=str(tools) + os.pathsep + os.environ['PATH'],
+                      RUNS=runs, RELEASES=releases, COMMITS=commits, URL_LOG=str(urls),
+                      GITHUB_OUTPUT=str(output), GITHUB_TOKEN='test', GITHUB_SHA='1' * 40,
+                      RUNNER_TEMP=tmp, SCHEDULED_DISPATCH=scheduled)
                 self.assertEqual(output.read_text().splitlines(),
                                  [f'timer_missing={timer_missing}', f'has_changes={expected}'])
+                commit_urls = [u for u in urls.read_text().splitlines() if '/commits?' in u]
+                if releases == last_nightly and commit_urls:
+                    # The window opens at the previous nightly, not 24 hours ago.
+                    self.assertTrue(all('since=2026-01-02T03:04:05Z&' in u for u in commit_urls),
+                                    commit_urls[:1])
+
+    def test_nightly_changelog_covers_every_pinned_repository(self):
+        script = (ROOT / '.github/workflows/scripts/changelog.sh').read_text()
+        head = script.split('CHANGELOG=""', 1)[0].split('declare -A SRCREV_REPO', 1)[1]
+        result = shell('declare -A SRCREV_REPO' + head + '\nprintf "%s\\n" "${NIGHTLY_TIMEWINDOW_REPOS[@]}"', ROOT)
+        repos = result.stdout.split()
+        self.assertEqual(repos[:2], ['librescoot/librescoot', 'librescoot/meta-librescoot'])
+        self.assertEqual(len(repos), len(set(repos)))
+        for expected in ['librescoot/motion-service', 'librescoot/connect-service',
+                         'librescoot/qt-eglfs-fbdev', 'librescoot/redis-ipc', 'rescoot/radio-gaga']:
+            self.assertIn(expected, repos)
+        for line in (ROOT / 'stable.env').read_text().splitlines():
+            if line.startswith('SRCREV_'):
+                self.assertIn('[' + line.split('=', 1)[0] + ']=', script)
 
     def test_missing_timer_dispatch_is_reported(self):
         release = workflow('build.yml')
